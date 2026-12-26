@@ -124,7 +124,7 @@ python tools\recomp.py --game auto --input "C:\Dumps\SG3" --out src\generated\sg
 
 ## Project Layout
 
-- `src/launcher/SmartGamesLauncher.cs` / `build_launcher.ps1` / `SmartGamesLauncher.bat` — Standalone native C# WPF desktop launcher & setup assistant (compiles to `SmartGamesLauncher.exe` using Windows' built-in `.NET` `csc.exe`) for checking/installing tools, importing/recompiling dumps, and launching all five games.
+- `src/launcher/SmartGamesLauncher.cs` / `src/launcher/launcher.ico` / `build_launcher.ps1` / `SmartGamesLauncher.bat` — Standalone native C# WPF desktop launcher & setup assistant (compiles to `SmartGamesLauncher.exe` with its embedded custom icon using Windows' built-in `.NET` `csc.exe`) for checking/installing tools, importing/recompiling dumps, and launching all five games.
 - `recomp.ps1` — Turnkey one-command user script: extracts `.iso` (if given), auto-detects the game, recompiles, builds, packages `dist\`, and verifies.
 - `build.ps1` — Parallel Clang build script supporting `-Game sg1|sg2|sg3|sgwp|sgsj|all`, `-InputDir <path>`, and `-Regen`.
 - `makedist.ps1` — Packages already-built executables + assets into `dist\`.

@@ -33,15 +33,13 @@ $outPath = if ([System.IO.Path]::IsPathRooted($OutExe)) { $OutExe } else { Join-
 $outDir = Split-Path -Parent $outPath
 if ($outDir -and !(Test-Path $outDir)) { New-Item -ItemType Directory -Force -Path $outDir | Out-Null }
 
-# Pick an icon automatically if user already built one locally
+# Use the included clean-room launcher icon by default (or a user-specified -Icon)
 $icoPath = $null
 if ($Icon -and (Test-Path $Icon)) {
     $icoPath = (Resolve-Path $Icon).Path
 } else {
-    foreach ($cand in @("build\sg1.ico", "dist\SmartGamesPC2\data\PC2.ICO", "dist\SmartGamesPC3\data\pc3.ico")) {
-        $p = Join-Path $root $cand
-        if (Test-Path $p) { $icoPath = $p; break }
-    }
+    $defaultIco = Join-Path $root "src\launcher\launcher.ico"
+    if (Test-Path $defaultIco) { $icoPath = $defaultIco }
 }
 
 $cscArgs = @(

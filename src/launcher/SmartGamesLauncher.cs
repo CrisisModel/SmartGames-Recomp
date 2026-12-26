@@ -260,6 +260,8 @@ namespace SmartGamesLauncher {
         private DispatcherTimer _pollTimer;
 
         private Window _window;
+        private System.Windows.Controls.Image _imgHeaderIcon;
+        private Border _fallbackHeaderBar;
         private Ellipse _dotPython, _dotClang;
         private TextBlock _txtPython, _txtClang, _txtBanner, _txtReadyCount, _txtStatus;
         private Button _btnInstallTools, _btnRefresh, _btnAddIso, _btnAddFolder, _btnScanDrives, _btnBuildAll;
@@ -658,7 +660,8 @@ namespace SmartGamesLauncher {
                     <ColumnDefinition Width='Auto'/>
                 </Grid.ColumnDefinitions>
                 <StackPanel Grid.Column='0' Orientation='Horizontal' VerticalAlignment='Center'>
-                    <Border Width='10' Height='28' CornerRadius='4' Background='#3B82F6' Margin='0,0,12,0'/>
+                    <Image x:Name='ImgHeaderIcon' Width='38' Height='38' Margin='0,0,12,0' VerticalAlignment='Center' RenderOptions.BitmapScalingMode='HighQuality' Visibility='Collapsed'/>
+                    <Border x:Name='FallbackHeaderBar' Width='10' Height='28' CornerRadius='4' Background='#3B82F6' Margin='0,0,12,0'/>
                     <StackPanel>
                         <TextBlock Text='Smart Games Collection' FontSize='22' FontWeight='Bold' Foreground='#F8FAFC'/>
                         <TextBlock Text='Modern 64-bit Windows Recompiler &amp; Game Launcher' FontSize='12.5' Foreground='#94A3B8' Margin='0,1,0,0'/>
@@ -756,6 +759,10 @@ namespace SmartGamesLauncher {
         public void Run(Application app) {
             _window = (Window)XamlReader.Parse(WindowXaml);
 
+            _imgHeaderIcon     = (System.Windows.Controls.Image)_window.FindName("ImgHeaderIcon");
+            _fallbackHeaderBar = (Border)_window.FindName("FallbackHeaderBar");
+            ApplyAppIcon();
+
             _dotPython       = (Ellipse)_window.FindName("DotPython");
             _txtPython       = (TextBlock)_window.FindName("TxtPython");
             _dotClang        = (Ellipse)_window.FindName("DotClang");
@@ -810,6 +817,36 @@ namespace SmartGamesLauncher {
             }
 
             app.Run(_window);
+        }
+
+        private void ApplyAppIcon() {
+            try {
+                BitmapSource appBmp = null;
+                string icoFile = System.IO.Path.Combine(_rootDir, @"src\launcher\launcher.ico");
+                if (File.Exists(icoFile)) {
+                    using (FileStream fs = File.OpenRead(icoFile)) {
+                        IconBitmapDecoder dec = new IconBitmapDecoder(fs, BitmapCreateOptions.PreservePixelFormat, BitmapCacheOption.OnLoad);
+                        BitmapFrame best = null;
+                        foreach (BitmapFrame f in dec.Frames) {
+                            if (best == null || f.PixelWidth > best.PixelWidth) best = f;
+                        }
+                        if (best != null) {
+                            best.Freeze();
+                            appBmp = best;
+                        }
+                    }
+                }
+                if (appBmp == null) {
+                    string exeSelf = Process.GetCurrentProcess().MainModule.FileName;
+                    appBmp = NativeIconHelper.LoadIconFromFile(exeSelf);
+                }
+                if (appBmp != null) {
+                    _window.Icon = appBmp;
+                    _imgHeaderIcon.Source = appBmp;
+                    _imgHeaderIcon.Visibility = Visibility.Visible;
+                    _fallbackHeaderBar.Visibility = Visibility.Collapsed;
+                }
+            } catch { }
         }
 
         private void CaptureScreenshot(string outPath) {
