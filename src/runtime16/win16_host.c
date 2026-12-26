@@ -70,6 +70,29 @@ static const char* read_guest_str(uint32_t fp, char* buf, size_t sz) {
     return buf;
 }
 
+static char* read_guest_str_dup(uint32_t fp, size_t max_len) {
+    if (!fp || max_len == 0) {
+        char* empty = (char*)malloc(1);
+        if (empty) empty[0] = '\0';
+        return empty;
+    }
+    uint32_t lin = far_to_lin(fp);
+    if (!lin) {
+        char* empty = (char*)malloc(1);
+        if (empty) empty[0] = '\0';
+        return empty;
+    }
+    size_t len = 0;
+    while (len + 1 < max_len && (lin + (uint32_t)len) < GUEST16_MEM_SIZE && MEM8(lin + (uint32_t)len) != 0) {
+        len++;
+    }
+    char* out = (char*)malloc(len + 1);
+    if (!out) return NULL;
+    if (len > 0) memcpy(out, g_mem + lin, len);
+    out[len] = '\0';
+    return out;
+}
+
 static void write_guest_str(uint32_t fp, const char* s, size_t max_len) {
     if (!fp || !max_len) return;
     uint32_t lin = far_to_lin(fp);
@@ -217,7 +240,7 @@ static void resolve_path16(const char* in_path, char* out, size_t out_sz, bool f
 }
 
 /* ---------------- 16-bit Handle Maps ---------------- */
-#define MAX_H16 256
+#define MAX_H16 1024
 
 static HWND     g_hwnd_tbl[MAX_H16];
 static HDC      g_hdc_tbl[MAX_H16];
@@ -276,10 +299,35 @@ void host16_on_main_window_resized(void) {
     }
 }
 
+static void prune_dead_hwnds(void) {
+    for (int i = 1; i < MAX_H16; i++) {
+        if (g_hwnd_tbl[i] && !IsWindow(g_hwnd_tbl[i])) {
+            g_hwnd_tbl[i] = NULL;
+        }
+    }
+}
+
+static void unmap_hwnd_native(HWND h) {
+    if (!h) return;
+    for (int i = 1; i < MAX_H16; i++) {
+        if (g_hwnd_tbl[i] == h) g_hwnd_tbl[i] = NULL;
+    }
+}
+
 static uint16_t map_hwnd_to_16(HWND h) {
     if (!h) return 0;
-    for (int i = 1; i < MAX_H16; i++) if (g_hwnd_tbl[i] == h) return (uint16_t)(0x1000u + i);
-    for (int i = 1; i < MAX_H16; i++) if (!g_hwnd_tbl[i]) { g_hwnd_tbl[i] = h; return (uint16_t)(0x1000u + i); }
+    int free_slot = -1;
+    for (int i = 1; i < MAX_H16; i++) {
+        if (g_hwnd_tbl[i] == h) return (uint16_t)(0x1000u + i);
+        if (free_slot < 0 && (!g_hwnd_tbl[i] || !IsWindow(g_hwnd_tbl[i]))) {
+            if (g_hwnd_tbl[i]) g_hwnd_tbl[i] = NULL;
+            free_slot = i;
+        }
+    }
+    if (free_slot > 0) {
+        g_hwnd_tbl[free_slot] = h;
+        return (uint16_t)(0x1000u + free_slot);
+    }
     return 0;
 }
 static HWND map_16_to_hwnd(uint16_t h) {
@@ -322,6 +370,9 @@ static HMENU map_16_to_hmenu(uint16_t h) {
     if (h >= 0x4001u && h < 0x4000u + MAX_H16) return g_hmenu_tbl[h - 0x4000u];
     return NULL;
 }
+static void unmap_hmenu_16(uint16_t h) {
+    if (h >= 0x4001u && h < 0x4000u + MAX_H16) g_hmenu_tbl[h - 0x4000u] = NULL;
+}
 static uint16_t map_hcur_to_16(HANDLE h) {
     if (!h) return 0;
     for (int i = 1; i < MAX_H16; i++) if (g_hcur_tbl[i] == h) return (uint16_t)(0x4800u + i);
@@ -331,6 +382,9 @@ static uint16_t map_hcur_to_16(HANDLE h) {
 static HANDLE map_16_to_hcur(uint16_t h) {
     if (h >= 0x4801u && h < 0x4800u + MAX_H16) return g_hcur_tbl[h - 0x4800u];
     return NULL;
+}
+static void unmap_hcur_16(uint16_t h) {
+    if (h >= 0x4801u && h < 0x4800u + MAX_H16) g_hcur_tbl[h - 0x4800u] = NULL;
 }
 
 /* ---------------- NE Resource Loader (SGC1.EXE & SGC1D1.DLL) ---------------- */
@@ -600,6 +654,7 @@ static uint16_t ne_load_resource(uint16_t hmod, uint16_t hrsrc) {
 
 /* ---------------- Win16 -> Win32 Dialog Template Converter & Bridge ---------------- */
 static uint32_t g_active_dlgproc_far = 0;
+static HWND     g_active_dlg_hwnd    = NULL;
 
 static INT_PTR CALLBACK Host16DlgProc(HWND hDlg, UINT msg, WPARAM wParam, LPARAM lParam) {
     if (!g_active_dlgproc_far) return FALSE;
@@ -608,6 +663,7 @@ static INT_PTR CALLBACK Host16DlgProc(HWND hDlg, UINT msg, WPARAM wParam, LPARAM
     uint32_t lp32 = (uint32_t)lParam;
 
     if (msg == WM_INITDIALOG) {
+        g_active_dlg_hwnd = hDlg;
         wp16 = map_hwnd_to_16((HWND)wParam);
         lp32 = 0;
     } else if (msg == WM_COMMAND) {
@@ -627,6 +683,10 @@ static INT_PTR CALLBACK Host16DlgProc(HWND hDlg, UINT msg, WPARAM wParam, LPARAM
     uint16_t cs = (uint16_t)(g_active_dlgproc_far >> 16);
     uint16_t ip = (uint16_t)(g_active_dlgproc_far & 0xFFFFu);
     uint32_t r = call_guest16_wndproc(&g_ctx16, cs, ip, hdlg16, (uint16_t)msg, wp16, lp32);
+    if (msg == WM_DESTROY) {
+        if (g_active_dlg_hwnd == hDlg) g_active_dlg_hwnd = NULL;
+        unmap_hwnd_native(hDlg);
+    }
     return (INT_PTR)(uint16_t)(r & 0xFFFFu);
 }
 
@@ -2244,13 +2304,14 @@ void win16_thunk(Cpu16Ctx* ctx, uint32_t thunk_id) {
                 arg_bytes = 12;
                 display_flush_if_dirty();
                 HWND hw = map_16_to_hwnd(A16(12, 0));
-                char text[1024], cap[256];
-                read_guest_str(A32(12, 2), text, sizeof(text));
+                char* text = read_guest_str_dup(A32(12, 2), 65535u);
+                char cap[512];
                 read_guest_str(A32(12, 6), cap, sizeof(cap));
                 uint16_t utype = A16(12, 10);
-                fprintf(stderr, "[SG1 MessageBox] '%s': %s\n", cap, text);
+                fprintf(stderr, "[SG1 MessageBox] '%s': %s\n", cap, text ? text : "");
                 fflush(stderr);
-                int mb_res = MessageBoxA(hw ? hw : display_get_main_hwnd(), text, cap, utype);
+                int mb_res = MessageBoxA(hw ? hw : display_get_main_hwnd(), text ? text : "", cap, utype);
+                free(text);
                 HWND mhw = display_get_main_hwnd();
                 if (mhw) {
                     InvalidateRect(mhw, NULL, FALSE);
@@ -2358,9 +2419,9 @@ void win16_thunk(Cpu16Ctx* ctx, uint32_t thunk_id) {
             case 37: { /* SetWindowText(hwnd, lpStr) = 6 bytes */
                 arg_bytes = 6;
                 HWND hw = map_16_to_hwnd(A16(6, 0));
-                char txt[512];
-                read_guest_str(A32(6, 2), txt, sizeof(txt));
-                if (hw) SetWindowTextA(hw, txt);
+                char* txt = read_guest_str_dup(A32(6, 2), 65535u);
+                if (hw && txt) SetWindowTextA(hw, txt);
+                free(txt);
                 break;
             }
             case 39: { /* BeginPaint(hwnd, lpps) = 6 bytes */
@@ -2441,6 +2502,7 @@ void win16_thunk(Cpu16Ctx* ctx, uint32_t thunk_id) {
                 arg_bytes = 2;
                 HWND hw = map_16_to_hwnd(A16(2, 0));
                 untrack_child16(hw);
+                unmap_hwnd_native(hw);
                 RET16(hw ? (DestroyWindow(hw) ? 1 : 0) : 0);
                 break;
             }
@@ -2598,6 +2660,7 @@ void win16_thunk(Cpu16Ctx* ctx, uint32_t thunk_id) {
             case 88: { /* EndDialog(hDlg, nResult) = 4 bytes */
                 arg_bytes = 4;
                 HWND hw = map_16_to_hwnd(A16(4, 0));
+                if (!hw && g_active_dlg_hwnd && IsWindow(g_active_dlg_hwnd)) hw = g_active_dlg_hwnd;
                 if (hw) EndDialog(hw, (int16_t)A16(4, 2));
                 break;
             }
@@ -2616,20 +2679,26 @@ void win16_thunk(Cpu16Ctx* ctx, uint32_t thunk_id) {
             case 92: { /* SetDlgItemText(hDlg, nID, lpStr) = 8 bytes */
                 arg_bytes = 8;
                 HWND hw = map_16_to_hwnd(A16(8, 0));
-                char txt[1024];
-                read_guest_str(A32(8, 4), txt, sizeof(txt));
-                if (hw) SetDlgItemTextA(hw, (int16_t)A16(8, 2), txt);
+                if (!hw && g_active_dlg_hwnd && IsWindow(g_active_dlg_hwnd)) hw = g_active_dlg_hwnd;
+                char* txt = read_guest_str_dup(A32(8, 4), 65535u);
+                if (hw && txt) SetDlgItemTextA(hw, (int16_t)A16(8, 2), txt);
+                free(txt);
                 break;
             }
             case 93: { /* GetDlgItemText(hDlg, nID, lpStr, nMax) = 10 bytes */
                 arg_bytes = 10;
                 HWND hw = map_16_to_hwnd(A16(10, 0));
+                if (!hw && g_active_dlg_hwnd && IsWindow(g_active_dlg_hwnd)) hw = g_active_dlg_hwnd;
                 uint16_t id = A16(10, 2);
                 uint32_t dst_fp = A32(10, 4);
                 uint16_t nmax = A16(10, 8);
-                char buf[1024] = {0};
-                UINT n = hw ? GetDlgItemTextA(hw, id, buf, nmax < sizeof(buf) ? nmax : sizeof(buf)) : 0;
-                write_guest_str(dst_fp, buf, nmax);
+                size_t cap = nmax ? (size_t)nmax : 1u;
+                char* buf = (char*)calloc(1, cap);
+                UINT n = (hw && buf && nmax > 0) ? GetDlgItemTextA(hw, id, buf, (int)nmax) : 0;
+                if (buf) {
+                    write_guest_str(dst_fp, buf, nmax);
+                    free(buf);
+                }
                 RET16((uint16_t)n);
                 break;
             }
@@ -2693,13 +2762,19 @@ void win16_thunk(Cpu16Ctx* ctx, uint32_t thunk_id) {
                 LRESULT r = 0;
                 if (hw) {
                     if (msg == WM_SETTEXT) {
-                        char txt[512];
-                        read_guest_str(lp, txt, sizeof(txt));
-                        r = SendMessageA(hw, msg, wp, (LPARAM)txt);
+                        char* txt = read_guest_str_dup(lp, 65535u);
+                        if (txt) {
+                            r = SendMessageA(hw, msg, wp, (LPARAM)txt);
+                            free(txt);
+                        }
                     } else if (msg == WM_GETTEXT) {
-                        char txt[512] = {0};
-                        r = SendMessageA(hw, msg, wp < sizeof(txt) ? wp : sizeof(txt), (LPARAM)txt);
-                        write_guest_str(lp, txt, wp);
+                        size_t cap = wp ? (size_t)wp : 1u;
+                        char* txt = (char*)calloc(1, cap);
+                        if (txt) {
+                            r = SendMessageA(hw, msg, wp, (LPARAM)txt);
+                            write_guest_str(lp, txt, wp);
+                            free(txt);
+                        }
                     } else {
                         r = SendMessageA(hw, msg, wp, (LPARAM)lp);
                     }
@@ -2817,10 +2892,14 @@ void win16_thunk(Cpu16Ctx* ctx, uint32_t thunk_id) {
                 arg_bytes = 0;
                 RET16(map_hmenu_to_16(CreateMenu()));
                 break;
-            case 152: /* DestroyMenu(hMenu) */
+            case 152: { /* DestroyMenu(hMenu) */
                 arg_bytes = 2;
-                RET16(DestroyMenu(map_16_to_hmenu(A16(2, 0))) ? 1 : 0);
+                uint16_t hm16 = A16(2, 0);
+                HMENU hm = map_16_to_hmenu(hm16);
+                unmap_hmenu_16(hm16);
+                RET16(hm ? (DestroyMenu(hm) ? 1 : 0) : 0);
                 break;
+            }
             case 154: /* CheckMenuItem(hMenu, uID, uCheck) = 6 bytes */
                 arg_bytes = 6;
                 RET16((uint16_t)CheckMenuItem(map_16_to_hmenu(A16(6, 0)), A16(6, 2), A16(6, 4)));
@@ -2896,11 +2975,15 @@ void win16_thunk(Cpu16Ctx* ctx, uint32_t thunk_id) {
                     /* Ensure the latest puzzle frame is presented before blocking in the modal dialog loop */
                     display_flush_if_dirty();
                     uint32_t prev = g_active_dlgproc_far;
+                    HWND     prev_dlg = g_active_dlg_hwnd;
                     g_active_dlgproc_far = dlgfn;
+                    g_active_dlg_hwnd    = NULL;
                     res = DialogBoxIndirectParamA(GetModuleHandleA(NULL), (LPCDLGTEMPLATEA)tpl32,
                                                   hpar ? hpar : display_get_main_hwnd(), Host16DlgProc, 0);
                     g_active_dlgproc_far = prev;
+                    g_active_dlg_hwnd    = prev_dlg;
                     free(tpl32);
+                    prune_dead_hwnds();
                     HWND mhw = display_get_main_hwnd();
                     if (mhw) {
                         InvalidateRect(mhw, NULL, FALSE);
@@ -2978,10 +3061,12 @@ void win16_thunk(Cpu16Ctx* ctx, uint32_t thunk_id) {
                 arg_bytes = 0;
                 RET16(map_hmenu_to_16(CreatePopupMenu()));
                 break;
-            case 458: /* DestroyCursor(hCursor) */
+            case 458: { /* DestroyCursor(hCursor) */
                 arg_bytes = 2;
+                unmap_hcur_16(A16(2, 0));
                 RET16(1);
                 break;
+            }
             case 482: { /* EnableScrollBar(hwnd, wSBflags, wArrows) = 6 bytes */
                 arg_bytes = 6;
                 HWND hw = map_16_to_hwnd(A16(6, 0));
