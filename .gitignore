@@ -1,0 +1,26 @@
+# Original copyrighted game dumps & ISO images (user-supplied)
+*.iso
+*.ISO
+*.bin
+*.cue
+SmartGames - Puzzle Challenge/
+SmartGames - Puzzle Challenge 2/
+SmartGames - Puzzle Challenge 3/
+SGWordPuzzles/
+SGStrataJams/
+SGStratajams/
+dumps/
+
+# Generated C code, extracted icons, build outputs, and packaged distributions
+src/generated/
+src/runtime16/sg1.ico
+SmartGamesLauncher.exe
+build/
+dist/
+
+# User save data, launcher settings & screenshots
+launcher_config.json
+userdata*/
+screenshot_*.bmp
+__pycache__/
+*.pyc
