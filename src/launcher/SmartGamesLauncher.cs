@@ -61,12 +61,14 @@ namespace SmartGamesLauncher {
     public class LauncherConfig {
         public string OutDir { get; set; }
         public bool StartMuted { get; set; }
+        public bool HiResFonts { get; set; }
         public bool LogExpanded { get; set; }
         public Dictionary<string, string> Sources { get; set; }
 
         public LauncherConfig() {
             OutDir = "dist";
             StartMuted = false;
+            HiResFonts = false;
             LogExpanded = false;
             Sources = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         }
@@ -266,7 +268,7 @@ namespace SmartGamesLauncher {
         private TextBlock _txtPython, _txtClang, _txtBanner, _txtReadyCount, _txtStatus;
         private Button _btnInstallTools, _btnRefresh, _btnAddIso, _btnAddFolder, _btnScanDrives, _btnBuildAll;
         private Button _btnOutDir, _btnOpenDist, _btnCancelBuild, _btnToggleLog, _btnClearLog;
-        private CheckBox _chkMuted;
+        private CheckBox _chkMuted, _chkHiResFonts;
         private Border _dropBanner, _logPanel;
         private StackPanel _gameCardsPanel;
         private ProgressBar _buildProgress;
@@ -702,7 +704,8 @@ namespace SmartGamesLauncher {
                 </StackPanel>
 
                 <StackPanel Grid.Column='1' Orientation='Horizontal' VerticalAlignment='Center'>
-                    <CheckBox x:Name='ChkMuted' Content='Launch Muted' Foreground='#CBD5E1' FontSize='12' VerticalAlignment='Center' Margin='0,0,14,0'/>
+                    <CheckBox x:Name='ChkHiResFonts' Content='Hi-Res Fonts' Foreground='#CBD5E1' FontSize='12' VerticalAlignment='Center' Margin='0,0,12,0' ToolTip='Render in-game text with native ClearType vector fonts (--hires-fonts)'/>
+                    <CheckBox x:Name='ChkMuted' Content='Launch Muted' Foreground='#CBD5E1' FontSize='12' VerticalAlignment='Center' Margin='0,0,12,0'/>
                     <Button x:Name='BtnOutDir' Content='Output: dist' Style='{StaticResource SecondaryBtn}' Margin='0,0,6,0'/>
                     <Button x:Name='BtnOpenDist' Content='Open Output' Style='{StaticResource SecondaryBtn}'/>
                 </StackPanel>
@@ -774,6 +777,7 @@ namespace SmartGamesLauncher {
             _btnScanDrives   = (Button)_window.FindName("BtnScanDrives");
             _btnBuildAll     = (Button)_window.FindName("BtnBuildAll");
             _chkMuted        = (CheckBox)_window.FindName("ChkMuted");
+            _chkHiResFonts   = (CheckBox)_window.FindName("ChkHiResFonts");
             _btnOutDir       = (Button)_window.FindName("BtnOutDir");
             _btnOpenDist     = (Button)_window.FindName("BtnOpenDist");
             _dropBanner      = (Border)_window.FindName("DropBanner");
@@ -789,6 +793,7 @@ namespace SmartGamesLauncher {
             _btnClearLog     = (Button)_window.FindName("BtnClearLog");
 
             _chkMuted.IsChecked = _config.StartMuted;
+            _chkHiResFonts.IsChecked = _config.HiResFonts;
             if (_config.LogExpanded) {
                 _logPanel.Visibility = Visibility.Visible;
                 _btnToggleLog.Content = "Hide Build Log";
@@ -949,6 +954,11 @@ namespace SmartGamesLauncher {
 
             _chkMuted.Click += delegate {
                 _config.StartMuted = (_chkMuted.IsChecked == true);
+                SaveConfig();
+            };
+
+            _chkHiResFonts.Click += delegate {
+                _config.HiResFonts = (_chkHiResFonts.IsChecked == true);
                 SaveConfig();
             };
 
@@ -1186,7 +1196,10 @@ namespace SmartGamesLauncher {
                 ProcessStartInfo psi = new ProcessStartInfo();
                 psi.FileName = info.ExePath;
                 psi.WorkingDirectory = info.FolderPath;
-                if (_chkMuted.IsChecked == true) psi.Arguments = "--mute";
+                List<string> launchArgs = new List<string>();
+                if (_chkMuted.IsChecked == true) launchArgs.Add("--mute");
+                if (_chkHiResFonts.IsChecked == true) launchArgs.Add("--hires-fonts");
+                if (launchArgs.Count > 0) psi.Arguments = string.Join(" ", launchArgs.ToArray());
                 psi.UseShellExecute = true;
                 Process.Start(psi);
                 _txtStatus.Text = "Launched " + game.Title + ".";

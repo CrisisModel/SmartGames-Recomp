@@ -14,10 +14,46 @@ static HMENU    g_disp_submenu = NULL;
 static HMENU    g_last_guest_menu = NULL;
 
 static bool     g_fullscreen = false;
+static bool     g_saved_fullscreen = false;
+static int      g_window_scale = 2;       /* 1, 2, or 3 (persisted in display.ini) */
 static bool     g_smooth_scaling = false; /* Fast crisp scaling by default (<0.2ms/frame) */
+static bool     g_hires_fonts = false;    /* Optional native ClearType Hi-Res Font overlay */
+static char     g_disp_ini_path[MAX_PATH] = {0};
 static WINDOWPLACEMENT g_prev_wp = { sizeof(WINDOWPLACEMENT) };
 static DWORD    g_prev_style = 0;
 static HMENU    g_prev_menu = NULL;
+
+static void display_init_ini_path(void) {
+    if (g_disp_ini_path[0]) return;
+    char dir[MAX_PATH] = {0};
+    GetModuleFileNameA(NULL, dir, MAX_PATH);
+    char* slash = strrchr(dir, '\\');
+    if (slash) *slash = '\0';
+    snprintf(g_disp_ini_path, sizeof(g_disp_ini_path), "%s\\display.ini", dir);
+}
+
+static void display_load_settings(void) {
+    display_init_ini_path();
+    int sc = (int)GetPrivateProfileIntA("Display", "Scale", 2, g_disp_ini_path);
+    if (sc < 1) sc = 1;
+    if (sc > 4) sc = 4;
+    g_window_scale     = sc;
+    g_smooth_scaling   = GetPrivateProfileIntA("Display", "SmoothScaling", 0, g_disp_ini_path) != 0;
+    if (!g_hires_fonts) {
+        g_hires_fonts  = GetPrivateProfileIntA("Display", "HiResFonts", 0, g_disp_ini_path) != 0;
+    }
+    g_saved_fullscreen = GetPrivateProfileIntA("Display", "Fullscreen", 0, g_disp_ini_path) != 0;
+}
+
+static void display_save_settings(void) {
+    display_init_ini_path();
+    char buf[16];
+    snprintf(buf, sizeof(buf), "%d", g_window_scale);
+    WritePrivateProfileStringA("Display", "Scale", buf, g_disp_ini_path);
+    WritePrivateProfileStringA("Display", "SmoothScaling", g_smooth_scaling ? "1" : "0", g_disp_ini_path);
+    WritePrivateProfileStringA("Display", "HiResFonts", g_hires_fonts ? "1" : "0", g_disp_ini_path);
+    WritePrivateProfileStringA("Display", "Fullscreen", g_fullscreen ? "1" : "0", g_disp_ini_path);
+}
 
 /* Persistent native 32-bit DIBSection front buffer (top-down 636x438) for fast StretchBlt */
 static HDC      g_front_hdc = NULL;
@@ -47,6 +83,262 @@ static int      g_last_src_y_offset = 0;
 
 /* Global active palette (synced from SetDIBColorTable / CreatePalette) */
 static uint32_t g_global_palette[256];
+
+/* ---------------- Optional Hi-Res ClearType Font Overlay ---------------- */
+#define MAX_HIRES_GLYPHS 2048
+#define MAX_GLYPH_W      36
+#define MAX_GLYPH_H      36
+
+typedef struct HiResGlyph {
+    bool     used;
+    int16_t  x, y;        /* screen-space top-left in 636x438 */
+    int16_t  y_page;      /* vertical page offset in primary DIB (0 or GAME_H) */
+    uint8_t  w, h;        /* glyph cell dimensions in game pixels */
+    uint8_t  ch;          /* ASCII character */
+    uint8_t  color_idx;   /* 8-bit palette index */
+    uint32_t fg_hash;     /* FNV-1a hash of DIB pixels AFTER draw_char_bf */
+    uint8_t  bg[MAX_GLYPH_W * MAX_GLYPH_H]; /* clean 8-bit background BEFORE draw_char_bf */
+} HiResGlyph;
+
+static HiResGlyph g_hires_glyphs[MAX_HIRES_GLYPHS];
+static int        g_hires_glyph_count = 0;
+
+/* Pending capture state for in-flight draw_char_bf call */
+static bool    g_pending_active = false;
+static int     g_pending_x, g_pending_y, g_pending_w, g_pending_h;
+static uint8_t g_pending_ch, g_pending_color;
+static bool    g_pending_has_p1 = false;
+static uint8_t g_pending_bg0[MAX_GLYPH_W * MAX_GLYPH_H];
+static uint8_t g_pending_bg1[MAX_GLYPH_W * MAX_GLYPH_H];
+
+/* Cached native ClearType HFONTs keyed by (pixel_height, bold) */
+#define MAX_FONT_CACHE 24
+typedef struct FontCacheEntry {
+    int   px_h;
+    bool  bold;
+    HFONT hfont;
+    TEXTMETRICA tm;
+} FontCacheEntry;
+static FontCacheEntry g_font_cache[MAX_FONT_CACHE];
+static int            g_font_cache_count = 0;
+
+static GuestDIB* find_dib(uint32_t hbmp);
+
+static uint32_t dib_rect_snapshot_and_hash(const GuestDIB* dib, int x, int sy_base, int w, int h, uint8_t* out_buf) {
+    uint32_t hash = 2166136261u;
+    for (int row = 0; row < h; row++) {
+        int sy = sy_base + row;
+        int mem_row = dib->top_down ? sy : (dib->height - 1 - sy);
+        const uint8_t* line = g_mem + dib->bits_va + (size_t)mem_row * (size_t)dib->stride;
+        for (int col = 0; col < w; col++) {
+            uint8_t v = line[x + col];
+            if (out_buf) out_buf[row * w + col] = v;
+            hash ^= v;
+            hash *= 16777619u;
+        }
+    }
+    return hash;
+}
+
+static FontCacheEntry* get_cached_hires_font(HDC hdc, int px_h, bool bold) {
+    if (px_h < 6) px_h = 6;
+    if (px_h > 240) px_h = 240;
+    for (int i = 0; i < g_font_cache_count; i++) {
+        if (g_font_cache[i].px_h == px_h && g_font_cache[i].bold == bold) {
+            return &g_font_cache[i];
+        }
+    }
+    int slot = g_font_cache_count;
+    if (slot >= MAX_FONT_CACHE) {
+        slot = 0;
+        if (g_font_cache[0].hfont) DeleteObject(g_font_cache[0].hfont);
+    } else {
+        g_font_cache_count++;
+    }
+    HFONT hf = CreateFontA(
+        -px_h, 0, 0, 0,
+        bold ? FW_BOLD : FW_SEMIBOLD,
+        FALSE, FALSE, FALSE,
+        ANSI_CHARSET, OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS,
+        CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS,
+        "Arial"
+    );
+    g_font_cache[slot].px_h  = px_h;
+    g_font_cache[slot].bold  = bold;
+    g_font_cache[slot].hfont = hf;
+    HGDIOBJ old = SelectObject(hdc, hf);
+    GetTextMetricsA(hdc, &g_font_cache[slot].tm);
+    SelectObject(hdc, old);
+    return &g_font_cache[slot];
+}
+
+int display_hires_glyph_begin(int x, int y, int w, int h, uint8_t ch, uint8_t color_idx) {
+    if (g_pending_active) return -1;
+    if (ch < 33 || ch > 126) return -1;
+    if (w < 2 || h < 6 || w > MAX_GLYPH_W || h > MAX_GLYPH_H) return -1;
+    if (x < 0 || y < 0 || x + w > GAME_W || y + h > GAME_H) return -1;
+    GuestDIB* dib = g_primary_dib_handle ? find_dib(g_primary_dib_handle) : NULL;
+    if (!dib || !dib->bits_va || x + w > dib->width || y + h > dib->height) return -1;
+
+    g_pending_active = true;
+    g_pending_x = x;
+    g_pending_y = y;
+    g_pending_w = w;
+    g_pending_h = h;
+    g_pending_ch = ch;
+    g_pending_color = color_idx;
+    dib_rect_snapshot_and_hash(dib, x, y, w, h, g_pending_bg0);
+    g_pending_has_p1 = (dib->height >= GAME_H + y + h);
+    if (g_pending_has_p1) {
+        dib_rect_snapshot_and_hash(dib, x, y + GAME_H, w, h, g_pending_bg1);
+    }
+    return 1;
+}
+
+void display_hires_glyph_end(int token) {
+    if (token <= 0 || !g_pending_active) return;
+    g_pending_active = false;
+
+    GuestDIB* dib = g_primary_dib_handle ? find_dib(g_primary_dib_handle) : NULL;
+    if (!dib || !dib->bits_va) return;
+
+    int x = g_pending_x, y = g_pending_y, w = g_pending_w, h = g_pending_h;
+    int match_page = -1;
+    uint32_t fg_hash = 0;
+    uint8_t* chosen_bg = NULL;
+
+    /* Detect whether draw_char_bf actually painted pixels into page 0 or page 1 of primary DIB */
+    uint8_t cur[MAX_GLYPH_W * MAX_GLYPH_H];
+    uint32_t h0 = dib_rect_snapshot_and_hash(dib, x, y, w, h, cur);
+    if (memcmp(cur, g_pending_bg0, (size_t)(w * h)) != 0) {
+        match_page = 0;
+        fg_hash = h0;
+        chosen_bg = g_pending_bg0;
+    } else if (g_pending_has_p1) {
+        uint32_t h1 = dib_rect_snapshot_and_hash(dib, x, y + GAME_H, w, h, cur);
+        if (memcmp(cur, g_pending_bg1, (size_t)(w * h)) != 0) {
+            match_page = GAME_H;
+            fg_hash = h1;
+            chosen_bg = g_pending_bg1;
+        }
+    }
+    if (match_page < 0) return; /* Drew to an offscreen buffer or clipped completely */
+
+    /* Evict any previously recorded glyph on the same page overlapping this cell */
+    int free_slot = -1;
+    for (int i = 0; i < MAX_HIRES_GLYPHS; i++) {
+        HiResGlyph* g = &g_hires_glyphs[i];
+        if (!g->used) {
+            if (free_slot < 0) free_slot = i;
+            continue;
+        }
+        if (g->y_page == match_page &&
+            g->x < x + w && (g->x + g->w) > x &&
+            g->y < y + h && (g->y + g->h) > y) {
+            g->used = false;
+            g_hires_glyph_count--;
+            if (free_slot < 0) free_slot = i;
+        }
+    }
+    if (free_slot < 0) {
+        /* Table full: evict oldest slot 0 */
+        free_slot = 0;
+        if (g_hires_glyphs[0].used) g_hires_glyph_count--;
+    }
+
+    HiResGlyph* dst = &g_hires_glyphs[free_slot];
+    dst->used      = true;
+    dst->x         = (int16_t)x;
+    dst->y         = (int16_t)y;
+    dst->y_page    = (int16_t)match_page;
+    dst->w         = (uint8_t)w;
+    dst->h         = (uint8_t)h;
+    dst->ch        = g_pending_ch;
+    dst->color_idx = g_pending_color;
+    dst->fg_hash   = fg_hash;
+    memcpy(dst->bg, chosen_bg, (size_t)(w * h));
+    g_hires_glyph_count++;
+}
+
+static void sync_hires_glyphs_for_rect(const GuestDIB* dib, int x_dst, int y_dst, int w, int h, int y_page) {
+    if (g_hires_glyph_count <= 0 || !dib || dib->handle != g_primary_dib_handle) return;
+    int x2 = x_dst + w, y2 = y_dst + h;
+    for (int i = 0; i < MAX_HIRES_GLYPHS; i++) {
+        HiResGlyph* g = &g_hires_glyphs[i];
+        if (!g->used || g->y_page != y_page) continue;
+        if (g->x >= x2 || (g->x + g->w) <= x_dst || g->y >= y2 || (g->y + g->h) <= y_dst) continue;
+
+        /* Verify whether the game still has this exact glyph in vscreen */
+        uint8_t cur[MAX_GLYPH_W * MAX_GLYPH_H];
+        uint32_t cur_hash = dib_rect_snapshot_and_hash(dib, g->x, g->y + g->y_page, g->w, g->h, cur);
+        if (cur_hash != g->fg_hash) {
+            g->used = false;
+            g_hires_glyph_count--;
+            continue;
+        }
+        /* When Hi-Res Fonts are ON, restore clean background pixels in g_front_bgra
+           only where draw_char_bf painted foreground pixels! */
+        if (g_hires_fonts) {
+            for (int row = 0; row < g->h; row++) {
+                int dy = g->y + row;
+                if (dy < y_dst || dy >= y2 || dy < 0 || dy >= GAME_H) continue;
+                uint32_t* dst_line = g_front_bgra + (size_t)dy * GAME_W;
+                for (int col = 0; col < g->w; col++) {
+                    int dx = g->x + col;
+                    if (dx < x_dst || dx >= x2 || dx < 0 || dx >= GAME_W) continue;
+                    uint8_t bg_idx = g->bg[row * g->w + col];
+                    if (cur[row * g->w + col] != bg_idx) {
+                        dst_line[dx] = dib->palette[bg_idx];
+                    }
+                }
+            }
+        }
+    }
+}
+
+static void render_hires_glyphs(HDC hdc, const RECT* vp) {
+    if (!g_hires_fonts || g_hires_glyph_count <= 0) return;
+    int vw = vp->right - vp->left;
+    int vh = vp->bottom - vp->top;
+    if (vw <= 0 || vh <= 0) return;
+
+    int saved = SaveDC(hdc);
+    IntersectClipRect(hdc, vp->left, vp->top, vp->right, vp->bottom);
+    SetBkMode(hdc, TRANSPARENT);
+    SetTextAlign(hdc, TA_TOP | TA_CENTER);
+
+    double sx = (double)vw / (double)GAME_W;
+    double sy = (double)vh / (double)GAME_H;
+
+    for (int i = 0; i < MAX_HIRES_GLYPHS; i++) {
+        const HiResGlyph* g = &g_hires_glyphs[i];
+        if (!g->used || g->y_page != g_last_src_y_offset) continue;
+
+        int wx1 = vp->left + (int)(g->x * sx + 0.5);
+        int wy1 = vp->top  + (int)(g->y * sy + 0.5);
+        int wx2 = vp->left + (int)((g->x + g->w) * sx + 0.5);
+        int wy2 = vp->top  + (int)((g->y + g->h) * sy + 0.5);
+        int wh  = wy2 - wy1;
+        if (wh < 4) continue;
+
+        int px_h = (int)(wh * 0.96 + 0.5);
+        bool bold = (g->h >= 18);
+        FontCacheEntry* fce = get_cached_hires_font(hdc, px_h, bold);
+        SelectObject(hdc, fce->hfont);
+
+        uint32_t bgra = g_global_palette[g->color_idx];
+        COLORREF col = RGB((bgra >> 16) & 0xFF, (bgra >> 8) & 0xFF, bgra & 0xFF);
+        SetTextColor(hdc, col);
+
+        int cx = (wx1 + wx2) / 2;
+        int ty = wy1 - (fce->tm.tmInternalLeading / 2);
+        char c = (char)g->ch;
+        RECT clip = { wx1 - 2, wy1 - 2, wx2 + 2, wy2 + 2 };
+        ExtTextOutA(hdc, cx, ty, ETO_CLIPPED, &clip, &c, 1, NULL);
+    }
+
+    RestoreDC(hdc, saved);
+}
 
 void display_init(void) {
     memset(g_front_fallback, 0, sizeof(g_front_fallback));
@@ -93,6 +385,8 @@ void display_init(void) {
             SetProcessDPIAware();
         }
     }
+
+    display_load_settings();
 }
 
 void display_set_icon_path(const char* ico_path) {
@@ -122,9 +416,38 @@ void display_set_palette_entry(int idx, uint8_t r, uint8_t g, uint8_t b) {
 
 static void update_display_menu_checks(void) {
     if (!g_disp_submenu) return;
-    CheckMenuItem(g_disp_submenu, IDM_DISP_CRISP,  MF_BYCOMMAND | (!g_smooth_scaling ? MF_CHECKED : MF_UNCHECKED));
-    CheckMenuItem(g_disp_submenu, IDM_DISP_SMOOTH, MF_BYCOMMAND | ( g_smooth_scaling ? MF_CHECKED : MF_UNCHECKED));
-    CheckMenuItem(g_disp_submenu, IDM_DISP_FULLSCREEN, MF_BYCOMMAND | (g_fullscreen ? MF_CHECKED : MF_UNCHECKED));
+    CheckMenuItem(g_disp_submenu, IDM_DISP_SCALE_1X,    MF_BYCOMMAND | ((!g_fullscreen && g_window_scale == 1) ? MF_CHECKED : MF_UNCHECKED));
+    CheckMenuItem(g_disp_submenu, IDM_DISP_SCALE_2X,    MF_BYCOMMAND | ((!g_fullscreen && g_window_scale == 2) ? MF_CHECKED : MF_UNCHECKED));
+    CheckMenuItem(g_disp_submenu, IDM_DISP_SCALE_3X,    MF_BYCOMMAND | ((!g_fullscreen && g_window_scale == 3) ? MF_CHECKED : MF_UNCHECKED));
+    CheckMenuItem(g_disp_submenu, IDM_DISP_CRISP,       MF_BYCOMMAND | (!g_smooth_scaling ? MF_CHECKED : MF_UNCHECKED));
+    CheckMenuItem(g_disp_submenu, IDM_DISP_SMOOTH,      MF_BYCOMMAND | ( g_smooth_scaling ? MF_CHECKED : MF_UNCHECKED));
+    CheckMenuItem(g_disp_submenu, IDM_DISP_HIRES_FONTS, MF_BYCOMMAND | ( g_hires_fonts    ? MF_CHECKED : MF_UNCHECKED));
+    CheckMenuItem(g_disp_submenu, IDM_DISP_FULLSCREEN,  MF_BYCOMMAND | ( g_fullscreen     ? MF_CHECKED : MF_UNCHECKED));
+}
+
+bool display_get_hires_fonts(void) {
+    return g_hires_fonts;
+}
+
+void display_set_hires_fonts(bool enabled) {
+    g_hires_fonts = enabled;
+    update_display_menu_checks();
+    GuestDIB* dib = g_primary_dib_handle ? find_dib(g_primary_dib_handle) : NULL;
+    if (dib && dib->bits_va) {
+        /* Re-composite primary DIB so low-res glyphs hide/reappear immediately */
+        for (int row = 0; row < GAME_H; row++) {
+            int sy = g_last_src_y_offset + row;
+            if (sy < 0 || sy >= dib->height) continue;
+            int mem_row = dib->top_down ? sy : (dib->height - 1 - sy);
+            const uint8_t* src_line = g_mem + dib->bits_va + (size_t)mem_row * (size_t)dib->stride;
+            uint32_t* dst_line = g_front_bgra + (size_t)row * GAME_W;
+            for (int col = 0; col < GAME_W && col < dib->width; col++) {
+                dst_line[col] = dib->palette[src_line[col]];
+            }
+        }
+        sync_hires_glyphs_for_rect(dib, 0, 0, GAME_W, GAME_H, g_last_src_y_offset);
+        display_present(NULL);
+    }
 }
 
 void display_attach_menu(HWND hwnd, HMENU hMenu) {
@@ -150,6 +473,7 @@ void display_attach_menu(HWND hwnd, HMENU hMenu) {
             AppendMenuA(g_disp_submenu, MF_SEPARATOR, 0, NULL);
             AppendMenuA(g_disp_submenu, MF_STRING, IDM_DISP_CRISP, "Crisp Pixel Scaling");
             AppendMenuA(g_disp_submenu, MF_STRING, IDM_DISP_SMOOTH, "Smooth Bilinear Scaling");
+            AppendMenuA(g_disp_submenu, MF_STRING, IDM_DISP_HIRES_FONTS, "Hi-Res Fonts (ClearType)");
             AppendMenuA(g_disp_submenu, MF_SEPARATOR, 0, NULL);
             AppendMenuA(g_disp_submenu, MF_STRING, IDM_DISP_FULLSCREEN, "Fullscreen\tAlt+Enter / F11");
             AppendMenuA(g_disp_submenu, MF_STRING, IDM_DISP_SCREENSHOT, "Save Screenshot\tF12");
@@ -168,6 +492,7 @@ void display_set_scale(int scale) {
     if (g_fullscreen) display_toggle_fullscreen();
     if (scale < 1) scale = 1;
     if (scale > 4) scale = 4;
+    g_window_scale = scale;
 
     RECT work;
     SystemParametersInfoA(SPI_GETWORKAREA, 0, &work, 0);
@@ -194,6 +519,8 @@ void display_set_scale(int scale) {
     int x = work.left + ((work.right - work.left) - ww) / 2;
     int y = work.top + ((work.bottom - work.top) - wh) / 2;
     SetWindowPos(g_main_hwnd, NULL, x, y, ww, wh, SWP_NOZORDER | SWP_NOACTIVATE);
+    update_display_menu_checks();
+    display_save_settings();
     InvalidateRect(g_main_hwnd, NULL, TRUE);
 }
 
@@ -217,27 +544,29 @@ void display_toggle_fullscreen(void) {
         g_fullscreen = true;
     } else {
         SetWindowLongPtrA(g_main_hwnd, GWL_STYLE, (LONG_PTR)g_prev_style);
-        if (g_prev_menu) SetMenu(g_main_hwnd, g_prev_menu);
+        g_fullscreen = false;
+        HMENU restore_menu = g_prev_menu ? g_prev_menu : g_last_guest_menu;
+        if (restore_menu) display_attach_menu(g_main_hwnd, restore_menu);
         SetWindowPlacement(g_main_hwnd, &g_prev_wp);
         SetWindowPos(g_main_hwnd, NULL, 0, 0, 0, 0,
                      SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
-        g_fullscreen = false;
     }
     update_display_menu_checks();
+    display_save_settings();
     InvalidateRect(g_main_hwnd, NULL, TRUE);
 }
 
 HWND display_create_main_window(const char* class_name, const char* title, DWORD style, int w, int h, HMENU hMenu) {
     (void)style; (void)w; (void)h;
-    /* Upgrade to modern resizable overlapped window sized cleanly to 2x (auto-fitted) */
+    /* Upgrade to modern resizable overlapped window sized cleanly to saved scale (default 2x) */
     DWORD modern_style = WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN;
 
     RECT work;
     SystemParametersInfoA(SPI_GETWORKAREA, 0, &work, 0);
     int max_w = (work.right - work.left) - 40;
     int max_h = (work.bottom - work.top) - 90;
-    int cw = GAME_W * 2;
-    int ch = GAME_H * 2;
+    int cw = GAME_W * g_window_scale;
+    int ch = GAME_H * g_window_scale;
     if (cw > max_w || ch > max_h) {
         double sx = (double)max_w / GAME_W;
         double sy = (double)max_h / GAME_H;
@@ -270,6 +599,9 @@ HWND display_create_main_window(const char* class_name, const char* title, DWORD
             SendMessageA(hwnd, WM_SETICON, ICON_SMALL, (LPARAM)g_app_icon);
         }
         if (hMenu) display_attach_menu(hwnd, hMenu);
+        if (g_saved_fullscreen) {
+            display_toggle_fullscreen();
+        }
     }
     return hwnd;
 }
@@ -480,6 +812,7 @@ static void convert_dib_rect_to_front(const GuestDIB* dib, int x_dst, int y_dst,
             dst_line[dx] = dib->palette[src_line[sx]];
         }
     }
+    sync_hires_glyphs_for_rect(dib, x_dst, y_dst, w, h, y_src - y_dst);
 }
 
 uint32_t display_set_dib_color_table(uint32_t hdc, uint32_t start, uint32_t count, uint32_t colors_va) {
@@ -639,6 +972,8 @@ void display_present(HDC hdc_opt) {
         StretchDIBits(hdc, vp.left, vp.top, vw, vh, 0, 0, GAME_W, GAME_H, g_front_bgra, &bmi, DIB_RGB_COLORS, SRCCOPY);
     }
 
+    render_hires_glyphs(hdc, &vp);
+
     g_front_dirty = false;
     g_last_present_ms = GetTickCount();
 
@@ -705,14 +1040,15 @@ LRESULT CALLBACK HostWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
     }
     if (msg == WM_COMMAND) {
         UINT id = LOWORD(wParam);
-        if (id >= IDM_DISP_SCALE_1X && id <= IDM_DISP_SCREENSHOT) {
+        if (id >= IDM_DISP_SCALE_1X && id <= IDM_DISP_HIRES_FONTS) {
             switch (id) {
                 case IDM_DISP_SCALE_1X: display_set_scale(1); break;
                 case IDM_DISP_SCALE_2X: display_set_scale(2); break;
                 case IDM_DISP_SCALE_3X: display_set_scale(3); break;
                 case IDM_DISP_FULLSCREEN: display_toggle_fullscreen(); break;
-                case IDM_DISP_CRISP: g_smooth_scaling = false; update_display_menu_checks(); display_present(NULL); break;
-                case IDM_DISP_SMOOTH: g_smooth_scaling = true; update_display_menu_checks(); display_present(NULL); break;
+                case IDM_DISP_CRISP: g_smooth_scaling = false; update_display_menu_checks(); display_save_settings(); display_present(NULL); break;
+                case IDM_DISP_SMOOTH: g_smooth_scaling = true; update_display_menu_checks(); display_save_settings(); display_present(NULL); break;
+                case IDM_DISP_HIRES_FONTS: display_set_hires_fonts(!g_hires_fonts); display_save_settings(); break;
                 case IDM_DISP_SCREENSHOT: {
                     char buf[64];
                     snprintf(buf, sizeof(buf), "screenshot_%u.bmp", g_frame_count);

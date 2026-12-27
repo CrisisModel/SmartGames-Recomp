@@ -1618,13 +1618,23 @@ def main():
         insns, functions, switch_tables, iat_stubs = analyzed[m.name_lower]
         entry_set = set(functions.keys())
         out_path = os.path.join(gen_dir, f'recomp_{m.cname}.c')
+        draw_char_bf_vas = set()
+        if m.name_lower == 'dmawin.dll':
+            for exp_name, exp_va in m.exports.items():
+                if exp_name.lower() in ('draw_char_bf', '_draw_char_bf'):
+                    draw_char_bf_vas.add(exp_va)
         with open(out_path, 'w') as cf:
             cf.write(f'/* Auto-generated static recompilation of {m.filename} @ 0x{m.target_base:08X} */\n')
-            cf.write('#include "recomp_funcs.h"\n\n')
+            cf.write('#include "recomp_funcs.h"\n')
+            if draw_char_bf_vas:
+                cf.write('extern int  display_hires_glyph_begin(int x, int y, int w, int h, uint8_t ch, uint8_t color_idx);\n')
+                cf.write('extern void display_hires_glyph_end(int token);\n')
+            cf.write('\n')
             for fe in sorted(functions.keys()):
                 if fe in longjmp_vas:
                     cf.write(f'void fn_{fe:08X}(CpuCtx* ctx) {{\n    host_longjmp_exec(ctx);\n}}\n\n')
                     continue
+                is_draw_char = (fe in draw_char_bf_vas)
                 fvas = sorted(functions[fe])
                 fvas_set = functions[fe]
                 # Determine which VAs inside this function need labels
@@ -1647,7 +1657,10 @@ def main():
                         if nva != next_in_order and nva in fvas_set:
                             needed_labels.add(nva)
 
-                cf.write(f'void fn_{fe:08X}(CpuCtx* ctx) {{\n')
+                if is_draw_char:
+                    cf.write(f'static void fn_{fe:08X}_impl(CpuCtx* ctx) {{\n')
+                else:
+                    cf.write(f'void fn_{fe:08X}(CpuCtx* ctx) {{\n')
                 for idx_v, va in enumerate(fvas):
                     ins = insns[va]
                     if va in needed_labels:
@@ -1669,6 +1682,22 @@ def main():
                             else:
                                 cf.write(f'    recomp_call(ctx, 0x{nva:08X}u); return;\n')
                 cf.write('}\n\n')
+                if is_draw_char:
+                    cf.write(f'void fn_{fe:08X}(CpuCtx* ctx) {{\n')
+                    cf.write('    int32_t  _gx = (int32_t)MEM32(ctx->esp + 4u);\n')
+                    cf.write('    int32_t  _gy = (int32_t)MEM32(ctx->esp + 8u);\n')
+                    cf.write('    uint8_t  _ch = (uint8_t)MEM32(ctx->esp + 12u);\n')
+                    cf.write('    uint32_t _fv = MEM32(ctx->esp + 16u);\n')
+                    cf.write('    uint8_t  _co = (uint8_t)MEM32(ctx->esp + 20u);\n')
+                    cf.write('    int _tok = -1;\n')
+                    cf.write('    if (_fv && _fv + 0x406u < GUEST_MEM_SIZE) {\n')
+                    cf.write('        int _gw = (int)MEM16(_fv + 6u + (uint32_t)_ch * 2u);\n')
+                    cf.write('        int _gh = (int)MEM16(_fv + 4u);\n')
+                    cf.write('        _tok = display_hires_glyph_begin(_gx, _gy, _gw, _gh, _ch, _co);\n')
+                    cf.write('    }\n')
+                    cf.write(f'    fn_{fe:08X}_impl(ctx);\n')
+                    cf.write('    display_hires_glyph_end(_tok);\n')
+                    cf.write('}\n\n')
 
     # Emit dispatch table + Win32 thunk table + module/export registry + compressed/raw images
     # Store module initial images in a compact binary blob (recomp_images.c) using RLE for zero runs

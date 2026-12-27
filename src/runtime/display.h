@@ -15,6 +15,7 @@
 #define IDM_DISP_CRISP       0x7F05
 #define IDM_DISP_SMOOTH      0x7F06
 #define IDM_DISP_SCREENSHOT  0x7F07
+#define IDM_DISP_HIRES_FONTS 0x7F08
 
 typedef struct GuestDIB {
     uint32_t handle;       /* synthetic HBITMAP handle */
@@ -37,6 +38,10 @@ HWND     display_get_main_hwnd(void);
 void     display_attach_menu(HWND hwnd, HMENU hMenu);
 void     display_toggle_fullscreen(void);
 void     display_set_scale(int scale);
+void     display_set_hires_fonts(bool enabled);
+bool     display_get_hires_fonts(void);
+int      display_hires_glyph_begin(int x, int y, int w, int h, uint8_t ch, uint8_t color_idx);
+void     display_hires_glyph_end(int token);
 
 /* Coordinate conversion */
 void     display_win_to_game(int wx, int wy, int* gx, int* gy);

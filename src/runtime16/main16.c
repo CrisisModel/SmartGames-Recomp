@@ -157,6 +157,9 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
         if (strstr(lpCmdLine, "--mute")) {
             host16_audio_set_muted(true);
         }
+        if (strstr(lpCmdLine, "--hires-fonts")) {
+            display_set_hires_fonts(true);
+        }
         const char* sm = strstr(lpCmdLine, "--smoke-audio");
         if (sm) {
             g_smoke_mode = true;

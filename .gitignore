@@ -20,6 +20,7 @@ dist/
 
 # User save data, launcher settings & screenshots
 launcher_config.json
+display.ini
 userdata*/
 screenshot_*.bmp
 __pycache__/

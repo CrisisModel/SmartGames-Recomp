@@ -1423,20 +1423,47 @@ def main():
                         nxt = offs[idx_o + 1] if idx_o + 1 < len(offs) else None
                         if no != nxt and no in offs_set: needed.add(no)
 
-                cf.write(f'void fn16_{seg:02d}_{fe[1]:04X}(Cpu16Ctx* ctx) {{\n')
+                body_lines = []
                 for idx_o, o in enumerate(offs):
                     ins = insns[(seg, o)]
-                    if o in needed: cf.write(f'L_{o:04X}:\n')
+                    if o in needed: body_lines.append(f'L_{o:04X}:')
                     stmt = emit_insn16(ins, offs_set, entry_set, switch_tables, setjmp_targets, longjmp_targets)
-                    if stmt: cf.write(f'    {stmt}\n')
+                    if stmt: body_lines.append(f'    {stmt}')
                     if ins.mnem not in ('jmp', 'jmpf', 'ret', 'retf', 'iret', 'int3'):
                         no = (o + ins.length) & 0xFFFF
                         nxt = offs[idx_o + 1] if idx_o + 1 < len(offs) else None
                         if no != nxt:
-                            if no in offs_set: cf.write(f'    goto L_{no:04X};\n')
-                            elif (seg, no) in entry_set: cf.write(f'    fn16_{seg:02d}_{no:04X}(ctx); return;\n')
-                            else: cf.write(f'    recomp16_call(ctx, ctx->cs, 0x{no:04X}u); return;\n')
-                cf.write('}\n\n')
+                            if no in offs_set: body_lines.append(f'    goto L_{no:04X};')
+                            elif (seg, no) in entry_set: body_lines.append(f'    fn16_{seg:02d}_{no:04X}(ctx); return;')
+                            else: body_lines.append(f'    recomp16_call(ctx, ctx->cs, 0x{no:04X}u); return;')
+                body_str = '\n'.join(body_lines)
+                is_draw_char = ('0x406u' in body_str and '0x206u' in body_str and 'W_MEM8(SEG_ADDR(ctx->es' in body_str)
+                if is_draw_char:
+                    cf.write('extern int  display_hires_glyph_begin(int x, int y, int w, int h, uint8_t ch, uint8_t color_idx);\n')
+                    cf.write('extern void display_hires_glyph_end(int token);\n')
+                    cf.write(f'static void fn16_{seg:02d}_{fe[1]:04X}_impl(Cpu16Ctx* ctx) {{\n')
+                    cf.write(body_str + '\n}\n\n')
+                    cf.write(f'void fn16_{seg:02d}_{fe[1]:04X}(Cpu16Ctx* ctx) {{\n')
+                    cf.write('    uint16_t _sp = R16(ctx->esp);\n')
+                    cf.write('    int16_t  _gx = (int16_t)MEM16(SEG_ADDR(ctx->ss, (uint16_t)(_sp + 4u)));\n')
+                    cf.write('    int16_t  _gy = (int16_t)MEM16(SEG_ADDR(ctx->ss, (uint16_t)(_sp + 6u)));\n')
+                    cf.write('    uint8_t  _ch = MEM8(SEG_ADDR(ctx->ss, (uint16_t)(_sp + 8u)));\n')
+                    cf.write('    uint16_t _fo = MEM16(SEG_ADDR(ctx->ss, (uint16_t)(_sp + 10u)));\n')
+                    cf.write('    uint16_t _fs = MEM16(SEG_ADDR(ctx->ss, (uint16_t)(_sp + 12u)));\n')
+                    cf.write('    uint8_t  _co = MEM8(SEG_ADDR(ctx->ss, (uint16_t)(_sp + 14u)));\n')
+                    cf.write('    int _tok = -1;\n')
+                    cf.write('    if (_fs) {\n')
+                    cf.write('        uint32_t _fl = SEG_ADDR(_fs, _fo);\n')
+                    cf.write('        int _gw = (int)MEM16(_fl + 6u + (uint32_t)_ch * 2u);\n')
+                    cf.write('        int _gh = (int)MEM16(_fl + 4u);\n')
+                    cf.write('        _tok = display_hires_glyph_begin(_gx, _gy, _gw, _gh, _ch, _co);\n')
+                    cf.write('    }\n')
+                    cf.write(f'    fn16_{seg:02d}_{fe[1]:04X}_impl(ctx);\n')
+                    cf.write('    display_hires_glyph_end(_tok);\n')
+                    cf.write('}\n\n')
+                else:
+                    cf.write(f'void fn16_{seg:02d}_{fe[1]:04X}(Cpu16Ctx* ctx) {{\n')
+                    cf.write(body_str + '\n}\n\n')
 
     # Emit tables & relocated segment images
     with open(os.path.join(gen_dir, 'recomp16_tables.c'), 'w') as tf:

@@ -90,7 +90,7 @@ Just double-click the `.exe` to play, or zip/copy that folder to any Windows 10/
 ## Modern PC Enhancements
 
 - **Zero-Lag Display Pipeline (`src/runtime/display.c`)**:
-  - Persistent 32-bit top-down `CreateDIBSection` front buffer with coalesced single-present-per-frame `StretchBlt` and fast Crisp Pixel scaling by default (optional Smooth Bilinear scaling in the `Display` menu).
+  - Persistent 32-bit top-down `CreateDIBSection` front buffer with coalesced single-present-per-frame `StretchBlt`, fast Crisp Pixel scaling by default, optional Smooth Bilinear scaling, and optional **Hi-Res Fonts (ClearType)** native vector text rendering in the `Display` menu (live toggleable mid-game).
   - Exact `636×438` aspect-ratio preservation with clean letterboxing/pillarboxing, Per-Monitor V2 HiDPI awareness, centered `2x` (`1272×876`) default window, `Alt+Enter`/`F11` borderless fullscreen, and `F12` BMP screenshot capture.
   - Accurate mouse coordinate remapping across arbitrary window sizes, fullscreen, and filtered `WM_MOUSEMOVE` `PeekMessage` drains, with `timeBeginPeriod(1)` and `MsgWaitForMultipleObjects(..., QS_ALLINPUT)` idle yielding (zero click/drag lag and low CPU usage).
 - **Working Sound Effects & Music**:
@@ -101,7 +101,8 @@ Just double-click the `.exe` to play, or zip/copy that folder to any Windows 10/
 
 - **`Alt+Enter` / `F11`** — Toggle borderless fullscreen
 - **`F12`** — Save a 24-bit BMP screenshot
-- **`Display` menu** — `1x` / `2x` / `3x` window scale, Crisp Pixel vs Smooth Bilinear scaling, Fullscreen
+- **`Display` menu** — `1x` / `2x` / `3x` window scale, Crisp Pixel vs Smooth Bilinear scaling, **Hi-Res Fonts (ClearType)** toggle, Fullscreen
+- `--hires-fonts` — Start with native ClearType Hi-Res Fonts enabled
 - `--mute` — Launch with audio muted
 - `--test-pdls` (SG2 & SG3) — Verify attaching all 20 statically recompiled `.PDL` puzzle modules
 - `--smoke-audio <dir>` — Run an automated visual + live-audio verification pass

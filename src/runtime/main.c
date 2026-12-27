@@ -239,6 +239,8 @@ int main(int argc, char** argv) {
             test_pdls = true;
         } else if (strcmp(argv[i], "--mute") == 0) {
             audio_set_muted(true);
+        } else if (strcmp(argv[i], "--hires-fonts") == 0) {
+            display_set_hires_fonts(true);
         }
     }
 
