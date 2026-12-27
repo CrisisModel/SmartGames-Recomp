@@ -39,6 +39,8 @@ namespace SmartGamesLauncher {
 
     public class GameBuildInfo {
         public bool IsReady;
+        public bool NeedsRebuild;
+        public string ChangedSourceFile;
         public string ExePath;
         public string FolderPath;
         public string SourcePath;
@@ -455,6 +457,40 @@ namespace SmartGamesLauncher {
             return null;
         }
 
+        private void GetLatestSourceInfo(GameSpec game, out DateTime newestUtc, out string newestName) {
+            newestUtc = DateTime.MinValue;
+            newestName = "";
+            bool isWin16 = (game.Id == "sg1" || game.Id == "sgwp" || game.Id == "sgsj");
+            List<string> files = new List<string>();
+            try {
+                if (isWin16) {
+                    string rt16 = System.IO.Path.Combine(_rootDir, @"src\runtime16");
+                    if (Directory.Exists(rt16)) {
+                        files.AddRange(Directory.GetFiles(rt16, "*.c"));
+                        files.AddRange(Directory.GetFiles(rt16, "*.h"));
+                    }
+                    files.Add(System.IO.Path.Combine(_rootDir, @"src\runtime\display.c"));
+                    files.Add(System.IO.Path.Combine(_rootDir, @"src\runtime\display.h"));
+                    files.Add(System.IO.Path.Combine(_rootDir, @"tools\recomp16.py"));
+                } else {
+                    string rt32 = System.IO.Path.Combine(_rootDir, @"src\runtime");
+                    if (Directory.Exists(rt32)) {
+                        files.AddRange(Directory.GetFiles(rt32, "*.c"));
+                        files.AddRange(Directory.GetFiles(rt32, "*.h"));
+                    }
+                    files.Add(System.IO.Path.Combine(_rootDir, @"tools\recomp.py"));
+                }
+                foreach (string f in files) {
+                    if (!File.Exists(f)) continue;
+                    DateTime t = File.GetLastWriteTimeUtc(f);
+                    if (t > newestUtc) {
+                        newestUtc = t;
+                        newestName = System.IO.Path.GetFileName(f);
+                    }
+                }
+            } catch { }
+        }
+
         private GameBuildInfo FindGameBuildInfo(GameSpec game) {
             GameBuildInfo info = new GameBuildInfo();
             string outBase = ResolveOutDir();
@@ -474,6 +510,13 @@ namespace SmartGamesLauncher {
                     info.IsReady = true;
                     info.ExePath = pkgExe;
                     info.FolderPath = pkgDir;
+                    DateTime srcUtc;
+                    string srcFile;
+                    GetLatestSourceInfo(game, out srcUtc, out srcFile);
+                    if (srcUtc > File.GetLastWriteTimeUtc(pkgExe).AddSeconds(2)) {
+                        info.NeedsRebuild = true;
+                        info.ChangedSourceFile = srcFile;
+                    }
                 }
             }
 
@@ -700,12 +743,10 @@ namespace SmartGamesLauncher {
                     <Button x:Name='BtnAddIso' Content='+ Add .ISO Dump' Style='{StaticResource PrimaryBtn}' Margin='0,0,8,0'/>
                     <Button x:Name='BtnAddFolder' Content='+ Add Folder / CD-ROM' Style='{StaticResource SecondaryBtn}' Margin='0,0,8,0'/>
                     <Button x:Name='BtnScanDrives' Content='Scan Drives &amp; Dumps' Style='{StaticResource SecondaryBtn}' Margin='0,0,8,0'/>
-                    <Button x:Name='BtnBuildAll' Content='Recompile All Ready Dumps' Style='{StaticResource SecondaryBtn}'/>
+                    <Button x:Name='BtnBuildAll' Content='Recompile All' Style='{StaticResource SecondaryBtn}'/>
                 </StackPanel>
 
                 <StackPanel Grid.Column='1' Orientation='Horizontal' VerticalAlignment='Center'>
-                    <CheckBox x:Name='ChkHiResFonts' Content='Hi-Res Fonts' Foreground='#CBD5E1' FontSize='12' VerticalAlignment='Center' Margin='0,0,12,0' ToolTip='Render in-game text with native ClearType vector fonts (--hires-fonts)'/>
-                    <CheckBox x:Name='ChkMuted' Content='Launch Muted' Foreground='#CBD5E1' FontSize='12' VerticalAlignment='Center' Margin='0,0,12,0'/>
                     <Button x:Name='BtnOutDir' Content='Output: dist' Style='{StaticResource SecondaryBtn}' Margin='0,0,6,0'/>
                     <Button x:Name='BtnOpenDist' Content='Open Output' Style='{StaticResource SecondaryBtn}'/>
                 </StackPanel>
@@ -717,12 +758,18 @@ namespace SmartGamesLauncher {
                 <Border x:Name='DropBanner' Background='#17243D' BorderBrush='#334155' BorderThickness='1' CornerRadius='8' Padding='14,8' Margin='0,0,0,12'>
                     <Grid>
                         <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width='Auto'/>
                             <ColumnDefinition Width='*'/>
                             <ColumnDefinition Width='Auto'/>
                         </Grid.ColumnDefinitions>
-                        <TextBlock x:Name='TxtBanner' Grid.Column='0' Text='Tip: Drag and drop any Smart Games .iso image or extracted folder onto this window to auto-detect and recompile it.'
-                                   Foreground='#94A3B8' FontSize='12.5' VerticalAlignment='Center' TextWrapping='Wrap'/>
-                        <TextBlock x:Name='TxtReadyCount' Grid.Column='1' Text='0 / 5 Ready to Play' Foreground='#38BDF8' FontWeight='SemiBold' FontSize='12.5' VerticalAlignment='Center' Margin='12,0,0,0'/>
+                        <StackPanel Grid.Column='0' Orientation='Horizontal' VerticalAlignment='Center'>
+                            <TextBlock Text='Launch Options:' Foreground='#94A3B8' FontSize='12' FontWeight='SemiBold' VerticalAlignment='Center' Margin='0,0,10,0'/>
+                            <CheckBox x:Name='ChkHiResFonts' Content='Hi-Res Fonts' Foreground='#E2E8F0' FontSize='12' VerticalAlignment='Center' Margin='0,0,14,0' ToolTip='Render in-game text with native ClearType vector fonts (--hires-fonts)'/>
+                            <CheckBox x:Name='ChkMuted' Content='Launch Muted' Foreground='#E2E8F0' FontSize='12' VerticalAlignment='Center' Margin='0,0,16,0'/>
+                        </StackPanel>
+                        <TextBlock x:Name='TxtBanner' Grid.Column='1' Text='Tip: Drag &amp; drop any .iso or dump folder onto this window.'
+                                   Foreground='#64748B' FontSize='12' VerticalAlignment='Center' HorizontalAlignment='Center' TextTrimming='CharacterEllipsis'/>
+                        <TextBlock x:Name='TxtReadyCount' Grid.Column='2' Text='0 / 5 Ready to Play' Foreground='#38BDF8' FontWeight='SemiBold' FontSize='12.5' VerticalAlignment='Center' Margin='12,0,0,0'/>
                     </Grid>
                 </Border>
                 <StackPanel x:Name='GameCardsPanel'/>
@@ -937,13 +984,18 @@ namespace SmartGamesLauncher {
             };
 
             _btnBuildAll.Click += delegate {
+                int outdatedCount = 0;
+                foreach (GameSpec g in Games) {
+                    GameBuildInfo info = FindGameBuildInfo(g);
+                    if (!string.IsNullOrEmpty(info.SourcePath) && (!info.IsReady || info.NeedsRebuild)) outdatedCount++;
+                }
                 int queued = 0;
                 foreach (GameSpec g in Games) {
                     GameBuildInfo info = FindGameBuildInfo(g);
-                    if (!string.IsNullOrEmpty(info.SourcePath)) {
-                        EnqueueRecompile(g.Id, info.SourcePath, g.Title);
-                        queued++;
-                    }
+                    if (string.IsNullOrEmpty(info.SourcePath)) continue;
+                    if (outdatedCount > 0 && info.IsReady && !info.NeedsRebuild) continue;
+                    EnqueueRecompile(g.Id, info.SourcePath, g.Title);
+                    queued++;
                 }
                 if (queued == 0) {
                     MessageBox.Show(_window,
@@ -1239,16 +1291,18 @@ namespace SmartGamesLauncher {
         private void RebuildGameCards() {
             _gameCardsPanel.Children.Clear();
             int readyCount = 0;
+            int outdatedCount = 0;
             bool isBusy = _runner.IsRunning;
 
             foreach (GameSpec game in Games) {
                 GameSpec g = game;
                 GameBuildInfo info = FindGameBuildInfo(g);
                 if (info.IsReady) readyCount++;
+                if (info.NeedsRebuild) outdatedCount++;
 
                 Border card = new Border();
                 card.Background = BrushFromHex("#172033");
-                card.BorderBrush = BrushFromHex(info.IsReady ? "#1E3A5F" : "#263449");
+                card.BorderBrush = BrushFromHex(info.NeedsRebuild ? "#92400E" : (info.IsReady ? "#1E3A5F" : "#263449"));
                 card.BorderThickness = new Thickness(1);
                 card.CornerRadius = new CornerRadius(10);
                 card.Padding = new Thickness(16, 11, 16, 11);
@@ -1332,6 +1386,11 @@ namespace SmartGamesLauncher {
                     stPill.Background = BrushFromHex("#1E3A8A");
                     tbSt.Foreground = BrushFromHex("#93C5FD");
                     tbSt.Text = "Recompiling...";
+                } else if (info.IsReady && info.NeedsRebuild) {
+                    stPill.Background = BrushFromHex("#78350F");
+                    tbSt.Foreground = BrushFromHex("#FDE68A");
+                    tbSt.Text = "Rebuild Needed";
+                    stPill.ToolTip = "Source updated (" + info.ChangedSourceFile + ") since last build. Click Rebuild to update.";
                 } else if (info.IsReady) {
                     stPill.Background = BrushFromHex("#064E3B");
                     tbSt.Foreground = BrushFromHex("#6EE7B7");
@@ -1390,7 +1449,8 @@ namespace SmartGamesLauncher {
 
                 Button btnBuild = new Button();
                 btnBuild.Content = info.IsReady ? "Rebuild" : (!string.IsNullOrEmpty(info.SourcePath) ? "Recompile" : "Setup...");
-                btnBuild.Style = (Style)_window.FindResource((!info.IsReady && !string.IsNullOrEmpty(info.SourcePath)) ? "PrimaryBtn" : "SecondaryBtn");
+                bool highlightBuild = info.NeedsRebuild || (!info.IsReady && !string.IsNullOrEmpty(info.SourcePath));
+                btnBuild.Style = (Style)_window.FindResource(highlightBuild ? "PrimaryBtn" : "SecondaryBtn");
                 btnBuild.MinWidth = 88;
                 btnBuild.Margin = new Thickness(0, 0, 8, 0);
                 btnBuild.IsEnabled = !isBusy;
@@ -1449,7 +1509,17 @@ namespace SmartGamesLauncher {
                 _gameCardsPanel.Children.Add(card);
             }
 
-            _txtReadyCount.Text = string.Format("{0} / {1} Ready to Play", readyCount, Games.Length);
+            if (outdatedCount > 0) {
+                _txtReadyCount.Text = string.Format("{0} / {1} Ready  |  {2} Need Rebuild", readyCount, Games.Length, outdatedCount);
+                _txtReadyCount.Foreground = BrushFromHex("#FBBF24");
+                _btnBuildAll.Content = string.Format("Rebuild Outdated ({0})", outdatedCount);
+                _btnBuildAll.Style = (Style)_window.FindResource("PrimaryBtn");
+            } else {
+                _txtReadyCount.Text = string.Format("{0} / {1} Ready to Play", readyCount, Games.Length);
+                _txtReadyCount.Foreground = BrushFromHex("#38BDF8");
+                _btnBuildAll.Content = "Recompile All";
+                _btnBuildAll.Style = (Style)_window.FindResource("SecondaryBtn");
+            }
             _btnBuildAll.IsEnabled = !isBusy;
             _btnAddIso.IsEnabled = !isBusy;
             _btnAddFolder.IsEnabled = !isBusy;
